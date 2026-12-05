@@ -120,7 +120,7 @@
     return count;
   }
 
-  function generate(level) {
+  function generateOnce(level) {
     const solution = new Array(81).fill(0);
     search(solution, 1, true);
     const puzzle = solution.slice();
@@ -134,7 +134,18 @@
       if (search(puzzle.slice(), 2, false) === 1) clues--;
       else puzzle[i] = v;
     }
-    return { puzzle, solution };
+    return { puzzle, solution, clues };
+  }
+
+  // One removal pass can get stuck above the target, so retry and keep the sparsest puzzle.
+  function generate(level) {
+    let best = null;
+    for (let t = 0; t < 25; t++) {
+      const g = generateOnce(level);
+      if (!best || g.clues < best.clues) best = g;
+      if (best.clues <= LEVELS[level].clues) break;
+    }
+    return best;
   }
 
   // ---------- State ----------
@@ -188,9 +199,13 @@
   function load() {
     try {
       const s = JSON.parse(localStorage.getItem(STORE_KEY));
-      const okArr = a => Array.isArray(a) && a.length === 81 && a.every(n => Number.isInteger(n) && n >= 0);
-      if (s && LEVELS[s.level] && okArr(s.puzzle) && okArr(s.solution) && okArr(s.board) && okArr(s.notes) &&
-          Array.isArray(s.history) && Number.isInteger(s.elapsed) && Number.isInteger(s.mistakes) && Number.isInteger(s.hintsLeft)) {
+      const okArr = (a, max) => Array.isArray(a) && a.length === 81 && a.every(n => Number.isInteger(n) && n >= 0 && n <= max);
+      const okEntry = e => Array.isArray(e) && e.length > 0 && e.every(t => Array.isArray(t) && t.length === 3 &&
+        Number.isInteger(t[0]) && t[0] >= -1 && t[0] < 81 && okCell(t[1]) && Number.isInteger(t[2]) && t[2] >= 0 && t[2] <= 0x3FE);
+      const okCell = n => Number.isInteger(n) && n >= 0 && n <= 9;
+      if (s && Object.prototype.hasOwnProperty.call(LEVELS, s.level) && okArr(s.puzzle, 9) && okArr(s.solution, 9) &&
+          okArr(s.board, 9) && okArr(s.notes, 0x3FE) && s.solution.every(n => n > 0) &&
+          Array.isArray(s.history) && s.history.every(okEntry) && Number.isInteger(s.elapsed) && Number.isInteger(s.mistakes) && Number.isInteger(s.hintsLeft)) {
         return s;
       }
     } catch (e) { /* ignore corrupt state */ }
@@ -202,6 +217,7 @@
 
   function pushHistory(cells) {
     S.history.push(cells.map(i => [i, S.board[i], S.notes[i]]));
+    return S.history[S.history.length - 1];
     if (S.history.length > 300) S.history.shift();
   }
 
@@ -226,6 +242,7 @@
       S.notes[i] ^= 1 << d;
     } else {
       if (S.board[i] === d) return;
+      if (S.board.filter((v, j) => v === d && v === S.solution[j]).length === 9) return; // all nine already placed
       pushHistory(affectedBy(i, d));
       S.board[i] = d;
       S.notes[i] = 0;
@@ -248,7 +265,10 @@
   function undo() {
     if (!canPlay() || !S.history.length) return;
     const entry = S.history.pop();
-    for (const [i, v, n] of entry) { S.board[i] = v; S.notes[i] = n; }
+    for (const [i, v, n] of entry) {
+      if (i < 0) { S.hintsLeft++; continue; }   // marker: this move was a hint
+      S.board[i] = v; S.notes[i] = n;
+    }
     selected = entry[0][0];
     afterMove();
   }
@@ -265,7 +285,7 @@
       target = open[Math.floor(Math.random() * open.length)];
     }
     const d = S.solution[target];
-    pushHistory(affectedBy(target, d));
+    pushHistory(affectedBy(target, d)).push([-1, 0, 0]);
     S.board[target] = d;
     S.notes[target] = 0;
     clearPeerNotes(target, d);
@@ -475,12 +495,14 @@
   }
 
   // ---------- Input wiring ----------
+  // Keep focus off buttons so Enter/Space never re-trigger the last clicked one.
+  for (const b of document.querySelectorAll('main button')) b.addEventListener('mousedown', e => e.preventDefault());
   $('newBtn').onclick = () => requestNewGame(S ? S.level : 'medium');
 
   document.addEventListener('keydown', e => {
     if (!S || busy) return;
     const k = e.key;
-    if ((e.ctrlKey || e.metaKey) && (k === 'z' || k === 'Z')) { e.preventDefault(); undo(); return; }
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (k === 'z' || k === 'Z')) { e.preventDefault(); undo(); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (k >= '1' && k <= '9') { e.preventDefault(); enterDigit(+k); }
     else if (k === 'Backspace' || k === 'Delete' || k === '0') { e.preventDefault(); erase(); }
